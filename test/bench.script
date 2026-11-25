@@ -15,6 +15,7 @@ local benchmark = require("test.benchmark.benchmark")
 
 require("test.benchmark.bench_decore")
 require("test.benchmark.bench_ecs")
+require("test.benchmark.bench_event_bus")
 
 
 function init(self)
