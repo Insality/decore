@@ -245,5 +245,176 @@ return function()
 			assert(got_entity == entity)
 			assert(got_data == nil)
 		end)
+
+		it("Should keep event lists of past frames intact while the bus reuses its maps", function()
+			bus:trigger("test_event", nil, "frame_1")
+			bus:stash_to_events()
+			local frame_1_datas = bus:get_events("test_event")
+			local frame_1_entities = bus:get_event_entities("test_event")
+
+			for frame = 2, 5 do
+				bus:trigger("test_event", nil, "frame_" .. frame)
+				bus:stash_to_events()
+				assert(#bus:get_events("test_event") == 1)
+				assert(bus:get_events("test_event")[1] == "frame_" .. frame)
+				assert(bus:get_events("test_event") ~= frame_1_datas)
+			end
+
+			assert(#frame_1_datas == 1)
+			assert(frame_1_datas[1] == "frame_1")
+			assert(#frame_1_entities == 1)
+			assert(frame_1_entities[1] == bus.NO_ENTITY)
+		end)
+
+		it("Should have no events after a frame without triggers", function()
+			bus:trigger("test_event", { id = 1 }, "data")
+			bus:stash_to_events()
+			assert(#bus:get_events("test_event") == 1)
+
+			bus:stash_to_events()
+			assert(bus:get_events("test_event") == nil)
+			assert(bus:get_event_entities("test_event") == nil)
+			assert(bus:get_stash("test_event") == nil)
+			assert(bus:process("test_event") == nil)
+			assert(next(bus.events) == nil)
+			assert(next(bus.event_entities) == nil)
+			assert(next(bus.events_by_entity) == nil)
+
+			bus:stash_to_events()
+			assert(bus:get_events("test_event") == nil)
+		end)
+
+		it("Should never share a table between stash and events", function()
+			for _ = 1, 4 do
+				bus:stash_to_events()
+				assert(bus.stash ~= bus.events)
+				assert(bus.stash_entities ~= bus.event_entities)
+				assert(bus.stash_by_entity ~= bus.events_by_entity)
+			end
+		end)
+
+		it("Should queue events triggered during process to the next frame in order", function()
+			local entity = { id = 1 }
+			bus:trigger("test_event", entity, 1)
+			bus:trigger("test_event", entity, 2)
+			bus:stash_to_events()
+
+			local seen = {}
+			bus:process("test_event", function(e, data)
+				table.insert(seen, data)
+				bus:trigger("test_event", e, data + 10)
+				bus:trigger("other_event", e, data + 20)
+			end)
+			assert(#seen == 2 and seen[1] == 1 and seen[2] == 2)
+
+			bus:stash_to_events()
+			seen = {}
+			bus:process("test_event", function(e, data)
+				assert(e == entity)
+				table.insert(seen, data)
+			end)
+			assert(#seen == 2 and seen[1] == 11 and seen[2] == 12)
+			assert(bus:get_events("other_event")[1] == 21)
+			assert(bus:get_events("other_event")[2] == 22)
+		end)
+
+		it("Should finish the current process when stash_to_events is called from its callback", function()
+			bus:trigger("test_event", nil, 1)
+			bus:trigger("test_event", nil, 2)
+			bus:trigger("test_event", nil, 3)
+			bus:stash_to_events()
+
+			local seen = {}
+			bus:process("test_event", function(e, data)
+				table.insert(seen, data)
+				if data == 1 then
+					bus:trigger("test_event", nil, 4)
+					bus:stash_to_events()
+				end
+			end)
+
+			assert(#seen == 3 and seen[1] == 1 and seen[2] == 2 and seen[3] == 3)
+			assert(#bus:get_events("test_event") == 1)
+			assert(bus:get_events("test_event")[1] == 4)
+		end)
+
+		it("Should not merge into payloads left from earlier frames", function()
+			local entity = { id = 1 }
+			bus:set_merge_policy("test_event", function(e, data, datas, entity_map)
+				local entity_datas = entity_map[e]
+				if entity_datas and #entity_datas > 0 then
+					local last = entity_datas[#entity_datas]
+					last.count = last.count + 1
+					return true
+				end
+				return false
+			end)
+
+			for frame = 1, 4 do
+				bus:trigger("test_event", entity, { count = 1, frame = frame })
+				bus:trigger("test_event", entity, { count = 1, frame = frame })
+				bus:stash_to_events()
+
+				local datas = bus:get_events("test_event")
+				assert(#datas == 1)
+				assert(datas[1].frame == frame)
+				assert(datas[1].count == 2)
+			end
+		end)
+
+		it("Should process events triggered in update during the same frame postWrap", function()
+			local entity = { id = 1 }
+			local seen = {}
+			local producer = decore.system({
+				update = function(self)
+					self.world.event:trigger("test_event", entity, self.frame)
+				end,
+			}, "test_producer")
+			local consumer = decore.system({
+				postWrap = function(self)
+					self.world.event:process("test_event", function(e, data)
+						assert(e == entity)
+						table.insert(seen, data)
+					end)
+				end,
+			}, "test_consumer")
+			local test_world = decore.new_world(producer, consumer)
+
+			for frame = 1, 3 do
+				producer.frame = frame
+				test_world:update(1 / 60)
+				assert(#seen == frame)
+				assert(seen[frame] == frame)
+			end
+		end)
+
+		it("Should not allocate in frames without events", function()
+			bus:trigger("test_event", nil, "data")
+			world:update(1 / 60)
+			world:update(1 / 60)
+
+			-- Compiled traces and the coverage line hook allocate from the same pool
+			-- the counter reports, so both are off while measuring
+			local hook, hook_mask, hook_count = debug.gethook()
+			debug.sethook()
+			if jit then
+				jit.off()
+				jit.flush()
+			end
+			collectgarbage("collect")
+			collectgarbage("stop")
+			local before = collectgarbage("count")
+			for _ = 1, 100 do
+				world:update(1 / 60)
+			end
+			local allocated_kb = collectgarbage("count") - before
+			collectgarbage("restart")
+			if jit then
+				jit.on()
+			end
+			debug.sethook(hook, hook_mask, hook_count)
+
+			assert(allocated_kb == 0, "idle frames allocated " .. allocated_kb .. " KB")
+		end)
 	end)
 end
