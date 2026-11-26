@@ -31,7 +31,7 @@ Less ideal when you need tens of thousands of nearly identical objects updated e
 
 Add in your `game.project` dependencies:
 ```
-https://github.com/Insality/decore/archive/refs/tags/6.zip
+https://github.com/Insality/decore/archive/refs/tags/7.zip
 ```
 
 ### Library Size
@@ -222,6 +222,11 @@ end)
 - Mutable Defold userdata (`vmath.vector3` / `vector4` / `quat` / `matrix4`) copied on spawn like objects
 - Nested merge uses copy-on-write so overrides do not mutate prefab templates or other entities
 - Docs: [COPY_SEMANTICS.md](COPY_SEMANTICS.md)
+
+### **V7**
+- Fewer allocations per frame: the event bus reuses its per-frame maps, the world reuses its entity change queues. An empty `world:update` allocates nothing
+- Event lists given to systems are still new tables every frame: a system may keep them
+- Event bus benchmarks: `test/bench.collection`
 
 </details>
 
