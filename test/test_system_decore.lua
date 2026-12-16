@@ -173,6 +173,25 @@ return function()
 			assert(child_after == nil)
 		end)
 
+		it("Should remove the whole tree in the same pass as the parent", function()
+			local parent = decore.create({})
+			add_entity_and_refresh(parent)
+			local child = decore.create({ parent_id = parent.id })
+			add_entity_and_refresh(child)
+			local grandchild = decore.create({ parent_id = child.id })
+			add_entity_and_refresh(grandchild)
+			local other = decore.create({})
+			add_entity_and_refresh(other)
+
+			world:removeEntity(parent)
+			world:refresh()
+
+			assert(decore.get_entity_by_id(world, child.id) == nil)
+			assert(decore.get_entity_by_id(world, grandchild.id) == nil)
+			assert(#world.entities == 1)
+			assert(world.entities[1] == other)
+		end)
+
 		it("Should remove entity from parent children_ids on removal", function()
 			decore.register_component("transform", {
 				position_x = 0,

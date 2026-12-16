@@ -343,7 +343,7 @@ return function()
 			assert(#system.entities == 0)
 		end)
 
-		it("Should remove entities queued from onRemove on the next pass, across reused queues", function()
+		it("Should remove entities queued from onRemove in the same pass, across reused queues", function()
 			decore.register_component("health", { value = 100 })
 
 			local system = decore.system({
@@ -367,12 +367,43 @@ return function()
 
 				world:removeEntity(parent)
 				world:refresh()
-				assert(#world.entities == 1)
-				assert(world.entities[1] == child)
-				world:refresh()
 				assert(#world.entities == 0)
 				assert(#system.entities == 0)
 			end
+		end)
+
+		it("Should remove a chain queued from onRemove in the same pass", function()
+			decore.register_component("health", { value = 100 })
+
+			local removed = {}
+			local system = decore.system({
+				onRemove = function(self, entity)
+					table.insert(removed, entity)
+					if entity.linked then
+						self.world:removeEntity(entity.linked)
+					end
+				end,
+			}, "linked_system", "health")
+			world:addSystem(system)
+			refresh()
+
+			local grandchild = decore.create({ health = {} })
+			local child = decore.create({ health = {} })
+			local parent = decore.create({ health = {} })
+			child.linked = grandchild
+			parent.linked = child
+			local other = decore.create({ health = {} })
+			world:addEntity(parent)
+			world:addEntity(child)
+			world:addEntity(grandchild)
+			world:addEntity(other)
+			refresh()
+
+			world:removeEntity(parent)
+			world:refresh()
+			assert(#world.entities == 1)
+			assert(world.entities[1] == other)
+			assert(removed[1] == parent and removed[2] == child and removed[3] == grandchild)
 		end)
 	end)
 end
