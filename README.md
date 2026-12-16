@@ -31,7 +31,7 @@ Less ideal when you need tens of thousands of nearly identical objects updated e
 
 Add in your `game.project` dependencies:
 ```
-https://github.com/Insality/decore/archive/refs/tags/7.zip
+https://github.com/Insality/decore/archive/refs/tags/8.zip
 ```
 
 ### Library Size
@@ -227,6 +227,9 @@ end)
 - Fewer allocations per frame: the event bus reuses its per-frame maps, the world reuses its entity change queues. An empty `world:update` allocates nothing
 - Event lists given to systems are still new tables every frame: a system may keep them
 - Event bus benchmarks: `test/bench.collection`
+
+### **V8**
+- An entity removed from `onRemove` leaves in the same pass: a parent goes with its whole `children_ids` tree in one `world:refresh`, not one level per frame
 
 </details>
 
