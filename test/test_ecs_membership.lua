@@ -276,5 +276,134 @@ return function()
 			assert(membership_matches_filter(system))
 			decore.ecs.setShapeValidation(false)
 		end)
+
+		it("Should add entities queued from onAdd on the next pass, across reused queues", function()
+			decore.register_component("health", { value = 100 })
+			decore.register_component("spawner", false)
+
+			local system = decore.system({
+				onAdd = function(self, entity)
+					if entity.spawner then
+						self.world:addEntity(decore.create({ health = {} }))
+					end
+				end,
+			}, "spawn_system", "health")
+			world:addSystem(system)
+			refresh()
+
+			for pass = 1, 3 do
+				world:addEntity(decore.create({ health = {}, spawner = true }))
+				world:refresh()
+				assert(#world.entities == pass * 2 - 1)
+				world:refresh()
+				assert(#world.entities == pass * 2)
+				assert(membership_matches_filter(system))
+			end
+
+			assert(#world.entitiesToChange == 0)
+			assert(world.entitiesToChange ~= world.entitiesToChangeSpare)
+			assert(world.entitiesToRemove ~= world.entitiesToRemoveSpare)
+		end)
+
+		it("Should keep every entity once when onAdd runs a nested refresh", function()
+			decore.register_component("health", { value = 100 })
+			decore.register_component("spawner", false)
+
+			local added = {}
+			local system = decore.system({
+				onAdd = function(self, entity)
+					added[entity] = (added[entity] or 0) + 1
+					if entity.spawner then
+						self.world:addEntity(decore.create({ health = {} }))
+						self.world:refresh()
+					end
+				end,
+			}, "nested_spawn_system", "health")
+			world:addSystem(system)
+			refresh()
+
+			for _ = 1, 3 do
+				world:addEntity(decore.create({ health = {}, spawner = true }))
+				world:addEntity(decore.create({ health = {} }))
+				world:refresh()
+			end
+			refresh()
+
+			assert(#world.entities == 9)
+			for index = 1, #world.entities do
+				assert(added[world.entities[index]] == 1)
+			end
+			assert(membership_matches_filter(system))
+
+			for index = #world.entities, 1, -1 do
+				world:removeEntity(world.entities[index])
+			end
+			refresh()
+			assert(#world.entities == 0)
+			assert(#system.entities == 0)
+		end)
+
+		it("Should remove entities queued from onRemove in the same pass, across reused queues", function()
+			decore.register_component("health", { value = 100 })
+
+			local system = decore.system({
+				onRemove = function(self, entity)
+					if entity.linked then
+						self.world:removeEntity(entity.linked)
+					end
+				end,
+			}, "linked_system", "health")
+			world:addSystem(system)
+			refresh()
+
+			for _ = 1, 3 do
+				local child = decore.create({ health = {} })
+				local parent = decore.create({ health = {} })
+				parent.linked = child
+				world:addEntity(parent)
+				world:addEntity(child)
+				refresh()
+				assert(#world.entities == 2)
+
+				world:removeEntity(parent)
+				world:refresh()
+				assert(#world.entities == 0)
+				assert(#system.entities == 0)
+			end
+		end)
+
+		it("Should remove a chain queued from onRemove in the same pass", function()
+			decore.register_component("health", { value = 100 })
+
+			local removed = {}
+			local system = decore.system({
+				onRemove = function(self, entity)
+					table.insert(removed, entity)
+					if entity.linked then
+						self.world:removeEntity(entity.linked)
+					end
+				end,
+			}, "linked_system", "health")
+			world:addSystem(system)
+			refresh()
+
+			local grandchild = decore.create({ health = {} })
+			local child = decore.create({ health = {} })
+			local parent = decore.create({ health = {} })
+			child.linked = grandchild
+			parent.linked = child
+			local other = decore.create({ health = {} })
+			world:addEntity(parent)
+			world:addEntity(child)
+			world:addEntity(grandchild)
+			world:addEntity(other)
+			refresh()
+
+			world:removeEntity(parent)
+			world:refresh()
+			assert(#world.entities == 1)
+			assert(world.entities[1] == other)
+			assert(removed[1] == parent and removed[2] == child and removed[3] == grandchild)
+		end)
 	end)
 end

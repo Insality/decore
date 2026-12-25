@@ -84,6 +84,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ---@field setSystemIndex fun(self: world)
 ---@field entitiesToChange entity[]
 ---@field entitiesToRemove entity[]
+---@field entitiesToChangeSpare entity[]|nil Emptied queue reused by the next manageEntities pass
+---@field entitiesToRemoveSpare entity[]|nil Emptied queue reused by the next manageEntities pass
 ---@field systemsToChange system[]
 ---@field systemsToAdd system[]
 ---@field systemsToRemove system[]
@@ -836,6 +838,40 @@ function tiny_manageSystems(world)
 end
 
 -- Adds, removes, and changes Entities that have been marked.
+---Removes the queued entities from the world and their systems, clearing the queue
+---@param world world
+---@param e2r entity[]
+local function removeQueuedEntities(world, e2r)
+	local entities = world.entities
+	local systems = world.systems
+	local shapeSystems = world.shapeSystems
+	for i = 1, #e2r do
+		local entity = e2r[i]
+		e2r[i] = nil
+		local listIndex = entities[entity]
+		if listIndex then
+			-- Remove Entity from world state
+			local lastEntity = entities[#entities]
+			entities[lastEntity] = listIndex
+			entities[entity] = nil
+			entities[listIndex] = lastEntity
+			entities[#entities] = nil
+
+			local shape = entity.__shape
+			local matched = shape and shapeSystems[shape]
+			if matched then
+				for j = 1, #matched do
+					removeFromSystem(matched[j], entity)
+				end
+			else
+				for j = 1, #systems do
+					removeFromSystem(systems[j], entity)
+				end
+			end
+		end
+	end
+end
+
 function tiny_manageEntities(world)
 	local e2r = world.entitiesToRemove
 	local e2c = world.entitiesToChange
@@ -845,8 +881,12 @@ function tiny_manageEntities(world)
 		return
 	end
 
-	world.entitiesToChange = {}
-	world.entitiesToRemove = {}
+	-- Callbacks below queue into another pair of lists for the next pass. Reuse the
+	-- pair emptied by the previous pass; a nested refresh finds none and allocates
+	world.entitiesToChange = world.entitiesToChangeSpare or {}
+	world.entitiesToRemove = world.entitiesToRemoveSpare or {}
+	world.entitiesToChangeSpare = nil
+	world.entitiesToRemoveSpare = nil
 
 	local entities = world.entities
 	local systems = world.systems
@@ -907,32 +947,20 @@ function tiny_manageEntities(world)
 		e2c[i] = nil
 	end
 
-	-- Remove Entities
-	for i = 1, #e2r do
-		local entity = e2r[i]
-		e2r[i] = nil
-		local listIndex = entities[entity]
-		if listIndex then
-			-- Remove Entity from world state
-			local lastEntity = entities[#entities]
-			entities[lastEntity] = listIndex
-			entities[entity] = nil
-			entities[listIndex] = lastEntity
-			entities[#entities] = nil
-
-			local shape = entity.__shape
-			local matched = shape and shapeSystems[shape]
-			if matched then
-				for j = 1, #matched do
-					removeFromSystem(matched[j], entity)
-				end
-			else
-				for j = 1, #systems do
-					removeFromSystem(systems[j], entity)
-				end
-			end
-		end
+	-- Remove Entities. An onRemove may remove more (decore removes the children of a parent):
+	-- they leave in this pass too, so no system meets an entity whose parent is already gone
+	removeQueuedEntities(world, e2r)
+	local queued = world.entitiesToRemove
+	while #queued > 0 do
+		world.entitiesToRemove = e2r
+		removeQueuedEntities(world, queued)
+		e2r = queued
+		queued = world.entitiesToRemove
 	end
+
+	-- Every slot was cleared above, nothing else holds these lists
+	world.entitiesToChangeSpare = e2c
+	world.entitiesToRemoveSpare = e2r
 end
 
 --- Manages Entities and Systems marked for deletion or addition. Call this
